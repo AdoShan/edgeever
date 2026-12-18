@@ -113,10 +113,6 @@ export const toRawJson = (text: string | null | undefined): RawJson => {
   return new RawJson(JSON.stringify(emptyDoc()));
 };
 
-/** Wrap text that the database already proved to be a single JSON container. */
-export const toRawJsonValidated = (text: string | null | undefined): RawJson =>
-  text ? new RawJson(text) : new RawJson(JSON.stringify(emptyDoc()));
-
 export const jsonResponse = (context: Pick<AppContext, "newResponse">, payload: unknown): Response =>
   context.newResponse(serializeJson(payload), {
     headers: { "content-type": "application/json" },

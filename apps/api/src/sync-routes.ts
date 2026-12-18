@@ -8,7 +8,7 @@ import { mapMemoSummary, type MemoSummaryRow } from "./memo-list-service";
 import { inboxNotebookIdentitySql, mapNotebook, notebookPreferenceUser, notebookVisibility, type NotebookRow } from "./notebook-service";
 import { getWorkspaceId, requireScopes } from "./request-auth";
 import { resolveRequestNotebookAccess } from "./token-notebook-access";
-import { jsonResponse, toRawJson, toRawJsonValidated } from "./raw-json-response";
+import { jsonResponse, toRawJson } from "./raw-json-response";
 
 type MobileSyncChangeRow = {
   id: number | null;
@@ -30,7 +30,6 @@ export type SyncMemoDetailRow = MemoSummaryRow & {
   merged_into_memo_id: string | null;
   content_hash: string;
   shared_table_revision?: number | null;
-  content_json_valid?: number | null;
   content_bytes?: number | null;
 };
 
@@ -48,12 +47,7 @@ type SyncRouteDependencies = {
 export const mapSyncMemoDetail = (row: SyncMemoDetailRow): MemoDetail => ({
   ...mapMemoSummary(row),
   ...(row.row_table_id && row.row_record_id ? { rowPage: { tableId: row.row_table_id, recordId: row.row_record_id } } : {}),
-  // hydrateSharedMemoRows rewrites content_json through JSON.stringify for
-  // shared-table memos, so a row it touched is valid regardless of the column
-  // flagged above. Everything else trusts D1's json_valid().
-  contentJson: (row.shared_table_revision != null || row.content_json_valid === 1
-    ? toRawJsonValidated(row.content_json)
-    : toRawJson(row.content_json)) as unknown as MemoDetail["contentJson"],
+  contentJson: toRawJson(row.content_json) as unknown as MemoDetail["contentJson"],
   contentMarkdown: row.content_markdown,
   contentText: row.content_text,
   contentHash: row.content_hash,
@@ -229,8 +223,7 @@ export const registerSyncRoutes = (
       const details = await context.env.storage.db.prepare(
         `SELECT m.id, ${syncMemoNotebookIdSql} AS notebook_id, m.title, m.excerpt, m.tags_json, m.is_pinned,
                 m.is_archived, m.is_deleted, m.created_at, m.updated_at, m.deleted_at, mc.revision,
-                mc.content_json, json_valid(mc.content_json) AS content_json_valid,
-                mc.content_markdown, mc.content_text, mc.content_hash, mc.shared_table_revision,
+                mc.content_json, mc.content_markdown, mc.content_text, mc.content_hash, mc.shared_table_revision,
                 m.source_memo_ids, m.merge_source_count, m.merged_into_memo_id, m.row_table_id, m.row_record_id
          FROM memos m
          INNER JOIN memo_contents_for_read mc ON mc.memo_id = m.id
@@ -341,8 +334,7 @@ export const registerSyncRoutes = (
         return context.env.storage.db.prepare(
           `SELECT m.id, ${syncMemoNotebookIdSql} AS notebook_id, m.title, m.excerpt, m.tags_json, m.is_pinned,
                   m.is_archived, m.is_deleted, m.created_at, m.updated_at, m.deleted_at, mc.revision,
-                  mc.content_json, json_valid(mc.content_json) AS content_json_valid,
-                  mc.content_markdown, mc.content_text, mc.content_hash, mc.shared_table_revision,
+                  mc.content_json, mc.content_markdown, mc.content_text, mc.content_hash, mc.shared_table_revision,
                   m.source_memo_ids, m.merge_source_count, m.merged_into_memo_id, m.row_table_id, m.row_record_id
            FROM memos m
            INNER JOIN memo_contents_for_read mc ON mc.memo_id = m.id

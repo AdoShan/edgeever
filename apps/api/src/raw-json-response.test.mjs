@@ -1,8 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import { Hono } from "hono";
 import { emptyDoc } from "@edgeever/shared";
-import { RawJson, serializeJson, toRawJson, toRawJsonValidated } from "./raw-json-response.ts";
-import { mapSyncMemoDetail, registerSyncRoutes } from "./sync-routes.ts";
+import { RawJson, serializeJson, toRawJson } from "./raw-json-response.ts";
+import { registerSyncRoutes } from "./sync-routes.ts";
 
 const auth = { kind: "agent", actorType: "agent", actorId: "tok_sync", username: "tester", displayName: null, scopes: ["read:notebooks", "read:memos"], workspaceId: "ws_1", role: "member" };
 
@@ -43,41 +43,6 @@ describe("raw JSON response", () => {
     expect(JSON.parse(serializeJson({ memos: [toRawJson("{\"type\":\"doc\"}")] })).memos).toEqual([{ type: "doc" }]);
   });
 
-  test("wraps D1-validated JSON verbatim and uses the scanning fallback for invalid rows", () => {
-    const text = '  {"memo":{"nested":[1,true]}}  ';
-    expect(serializeJson({ memo: toRawJsonValidated(text) })).toBe(`{"memo":${text}}`);
-    expect(JSON.parse(serializeJson({ memo: toRawJsonValidated("") })).memo).toEqual(emptyDoc());
-    expect(JSON.parse(serializeJson({ memo: toRawJsonValidated(undefined) })).memo).toEqual(emptyDoc());
-
-    const mapped = mapSyncMemoDetail({
-      id: "memo_corrupt",
-      notebook_id: "nb_inbox",
-      title: "Corrupt",
-      excerpt: "",
-      tags_json: "[]",
-      is_pinned: 0,
-      is_archived: 0,
-      is_deleted: 0,
-      created_at: "2026-01-01T00:00:00.000Z",
-      updated_at: "2026-01-01T00:00:00.000Z",
-      deleted_at: null,
-      revision: 1,
-      content_json: '{"type":"doc",',
-      content_json_valid: 0,
-      content_markdown: "",
-      content_text: "",
-      content_hash: "hash",
-      source_memo_ids: "[]",
-      merge_source_count: 0,
-      merged_into_memo_id: null,
-      row_table_id: null,
-      row_record_id: null,
-    });
-    const body = serializeJson({ memo: mapped });
-    expect(() => JSON.parse(body)).not.toThrow();
-    expect(JSON.parse(body).memo.contentJson).toEqual(emptyDoc());
-  });
-
   test("changes and bootstrap preserve legacy memo values with object contentJson", async () => {
     const bodies = ["", "not json", JSON.stringify({ type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: "\"quoted\"\n你好" }] }] })];
     const changes = bodies.map((_, index) => ({ id: index + 1, entity_type: "memo", entity_id: `memo_${index + 1}`, operation: "upsert", server_cursor: 3, sync_identity: "created" }));
@@ -95,7 +60,6 @@ describe("raw JSON response", () => {
       deleted_at: null,
       revision: 1,
       content_json,
-      content_json_valid: index === 2 ? 1 : 0,
       content_markdown: `markdown-memo_${index + 1}`,
       content_text: `text-memo_${index + 1}`,
       content_hash: `hash-${index + 1}`,
