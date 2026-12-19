@@ -427,7 +427,6 @@ registerNotebookRoutes(app, async (env) => {
 
 registerSyncRoutes(app, {
   clampNumber: (...args) => clampNumber(...args),
-  mapMemoDetail: (...args) => mapMemoDetail(...args),
 });
 registerSharedTableRoutes(app);
 registerImportRoutes(app);

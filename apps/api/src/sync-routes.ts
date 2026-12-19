@@ -2,10 +2,13 @@ import { hydrateSharedMemoRows } from "./table-memo-storage";
 import type { MemoDetail } from "@edgeever/shared";
 import type { Hono } from "hono";
 import type { AppContext, AppEnv } from "./api-context";
+import { parseJsonArray } from "./entity-utils";
 import { apiError } from "./http-errors";
+import { mapMemoSummary, type MemoSummaryRow } from "./memo-list-service";
 import { inboxNotebookIdentitySql, mapNotebook, notebookPreferenceUser, notebookVisibility, type NotebookRow } from "./notebook-service";
 import { getWorkspaceId, requireScopes } from "./request-auth";
 import { resolveRequestNotebookAccess } from "./token-notebook-access";
+import { jsonResponse, toRawJson } from "./raw-json-response";
 
 type MobileSyncChangeRow = {
   id: number | null;
@@ -16,19 +19,9 @@ type MobileSyncChangeRow = {
   sync_identity: string;
 };
 
-export type SyncMemoDetailRow = {
-  id: string;
-  notebook_id: string;
-  title: string | null;
-  excerpt: string;
-  tags_json: string;
-  is_pinned: number;
-  is_archived: number;
-  is_deleted: number;
-  created_at: string;
-  updated_at: string;
-  deleted_at: string | null;
-  revision: number;
+export type SyncMemoDetailRow = MemoSummaryRow & {
+  row_table_id?: string | null;
+  row_record_id?: string | null;
   content_json: string;
   content_markdown: string;
   content_text: string;
@@ -47,8 +40,22 @@ type SyncMemoPageRef = {
 
 type SyncRouteDependencies = {
   clampNumber: (value: number, min: number, max: number) => number;
-  mapMemoDetail: (row: SyncMemoDetailRow) => MemoDetail;
 };
+
+// Sync keeps the memo detail shape aligned with mapMemoDetail while leaving
+// contentJson as a raw response fragment so the stored body is never parsed.
+export const mapSyncMemoDetail = (row: SyncMemoDetailRow): MemoDetail => ({
+  ...mapMemoSummary(row),
+  ...(row.row_table_id && row.row_record_id ? { rowPage: { tableId: row.row_table_id, recordId: row.row_record_id } } : {}),
+  contentJson: toRawJson(row.content_json) as unknown as MemoDetail["contentJson"],
+  contentMarkdown: row.content_markdown,
+  contentText: row.content_text,
+  contentHash: row.content_hash,
+  ...(row.shared_table_revision != null ? { sharedTableRevision: row.shared_table_revision } : {}),
+  sourceMemoIds: parseJsonArray(row.source_memo_ids),
+  mergeSourceCount: row.merge_source_count,
+  mergedIntoMemoId: row.merged_into_memo_id,
+});
 
 // Cloudflare D1 accepts at most 100 bound parameters per query. Each detail
 // query also binds the workspace id, so keep entity batches comfortably below
@@ -230,9 +237,9 @@ export const registerSyncRoutes = (
       .map((row) => detailsById.get(row.id))
       .filter((row): row is SyncMemoDetailRow => row !== undefined);
     const page = await hydrateSharedMemoRows(context.env.storage.db, workspaceId, ordered);
-    return context.json({
+    return jsonResponse(context, {
       notebooks: notebookRows.results.map(mapNotebook),
-      memos: page.map(dependencies.mapMemoDetail),
+      memos: page.map(mapSyncMemoDetail),
       snapshotCursor: cursorRow?.cursor ?? 0,
       syncIdentity: cursorRow?.sync_identity,
       ...(includeMetadata ? { totalCount: totalRow?.count ?? page.length } : {}),
@@ -349,7 +356,7 @@ export const registerSyncRoutes = (
     const memoRows = memoRowBatches.flatMap((batch) => batch.results);
     const useTableRecords = context.req.query("tableRecords") === "1";
     const projected = useTableRecords ? memoRows : await hydrateSharedMemoRows(context.env.storage.db, workspaceId, memoRows);
-    const memosById = new Map(projected.map((row) => [row.id, dependencies.mapMemoDetail(row)]));
+    const memosById = new Map(projected.map((row) => [row.id, mapSyncMemoDetail(row)]));
     const notebooksById = new Map(notebookRowBatches
       .flatMap((batch) => batch.results)
       .map((row) => [row.id, mapNotebook(row)]));
@@ -379,7 +386,7 @@ export const registerSyncRoutes = (
       };
     });
 
-    return context.json({
+    return jsonResponse(context, {
       changes,
       cursor: page.at(-1)?.id ?? cursor,
       hasMore: rawChanges.length > limit || page.length < compactedPage.length,

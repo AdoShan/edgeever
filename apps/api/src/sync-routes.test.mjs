@@ -3,6 +3,7 @@ import { Database } from "bun:sqlite";
 import { Hono } from "hono";
 import { readFileSync } from "node:fs";
 import { createSelfHostedStorageAdapter } from "./self-hosted-storage-adapter.ts";
+import { mapMemoDetail } from "./memo-service.ts";
 import { registerSyncRoutes } from "./sync-routes.ts";
 
 const applyTableMigrations = (sqlite) => {
@@ -30,7 +31,6 @@ const createApp = (auth = agentAuth) => {
   });
   registerSyncRoutes(app, {
     clampNumber: (value, min, max) => Math.min(Math.max(value, min), max),
-    mapMemoDetail: (row) => ({ id: row.id, title: row.title }),
   });
   return app;
 };
@@ -89,17 +89,34 @@ const createSyncIntegrationFixture = () => {
   });
   registerSyncRoutes(app, {
     clampNumber: (value, min, max) => Math.min(Math.max(value, min), max),
-    mapMemoDetail: (row) => ({
-      id: row.id,
-      notebookId: row.notebook_id,
-      title: row.title,
-      isDeleted: row.is_deleted === 1,
-    }),
   });
   return { app, sqlite, storage };
 };
 
 describe("sync route contracts", () => {
+  test("matches the production memo detail mapper field-for-field while keeping raw bodies on the route", async () => {
+    const fixture = createSyncIntegrationFixture();
+    try {
+      const row = fixture.sqlite.query(`        SELECT m.id, 'nb_inbox' AS notebook_id, m.title, m.excerpt, m.tags_json, m.is_pinned,
+               m.is_archived, m.is_deleted, m.created_at, m.updated_at, m.deleted_at, mc.revision,
+               mc.content_json, mc.content_markdown, mc.content_text, mc.content_hash, mc.shared_table_revision,
+               m.source_memo_ids, m.merge_source_count, m.merged_into_memo_id, m.row_table_id, m.row_record_id
+        FROM memos m INNER JOIN memo_contents mc ON mc.memo_id = m.id WHERE m.id = 'memo_trashed'
+      `).get();
+      const expected = mapMemoDetail(row);
+      const bootstrap = await (await fixture.app.request("/api/v1/sync/bootstrap?limit=200", {}, { storage: fixture.storage })).json();
+      expect(bootstrap.memos[0]).toEqual({ ...expected, contentJson: JSON.parse(row.content_json) });
+
+      const changes = await (await fixture.app.request("/api/v1/sync/changes?cursor=0&limit=200", {}, { storage: fixture.storage })).json();
+      expect(changes.changes.find((change) => change.entityId === row.id)?.memo).toEqual({
+        ...expected,
+        contentJson: JSON.parse(row.content_json),
+      });
+    } finally {
+      fixture.sqlite.close();
+    }
+  });
+
   test("opted-in continuation pages skip global counts and notebook aggregation, retaining the cursor and identity", async () => {
     const fixture = createSyncIntegrationFixture();
     try {
@@ -137,12 +154,12 @@ describe("sync route contracts", () => {
       const payload = await response.json();
       expect(payload.notebooks.map((notebook) => notebook.id)).toEqual(["nb_inbox", "nb_child"]);
       expect(payload.notebooks.find((notebook) => notebook.id === "nb_child")?.parentId).toBeNull();
-      expect(payload.memos).toEqual([{
+      expect(payload.memos).toEqual([expect.objectContaining({
         id: "memo_trashed",
         notebookId: "nb_inbox",
         title: "Trashed",
         isDeleted: true,
-      }]);
+      })]);
     } finally {
       fixture.sqlite.close();
     }
@@ -196,12 +213,6 @@ describe("sync route contracts", () => {
     });
     registerSyncRoutes(app, {
       clampNumber: (value, min, max) => Math.min(Math.max(value, min), max),
-      mapMemoDetail: (row) => ({
-        id: row.id,
-        notebookId: row.notebook_id,
-        title: row.title,
-        isDeleted: row.is_deleted === 1,
-      }),
     });
     try {
       const response = await app.request("/api/v1/sync/bootstrap?limit=200", {}, { storage });
@@ -273,9 +284,9 @@ describe("sync route contracts", () => {
     );
 
     expect(response.status).toBe(200);
-    expect(await response.json()).toEqual({
+    expect(await response.json()).toMatchObject({
       notebooks: [],
-      memos: [{ id: "memo_1", title: "First" }],
+      memos: [{ id: "memo_1", title: "First", contentJson: { type: "doc", content: [{ type: "paragraph" }] } }],
       snapshotCursor: 42,
       syncIdentity: "workspace-created-at",
       totalCount: 2,
@@ -330,7 +341,7 @@ describe("sync route contracts", () => {
                 ],
               };
             }
-            if (sql.includes("FROM memos m")) return { results: [{ id: "memo_1", title: "Latest" }] };
+            if (sql.includes("FROM memos m")) return { results: [{ id: "memo_1", title: "Latest", content_json: '{"type":"doc","content":[{"type":"paragraph"}]}' }] };
             return { results: [] };
           },
           first: async () => null,
@@ -344,7 +355,7 @@ describe("sync route contracts", () => {
     );
 
     expect(response.status).toBe(200);
-    expect(await response.json()).toEqual({
+    expect(await response.json()).toMatchObject({
       changes: [
         {
           cursor: 12,
@@ -352,7 +363,7 @@ describe("sync route contracts", () => {
           entityId: "memo_1",
           operation: "upsert",
           notebook: null,
-          memo: { id: "memo_1", title: "Latest" },
+          memo: { id: "memo_1", title: "Latest", contentJson: { type: "doc", content: [{ type: "paragraph" }] } },
         },
         {
           cursor: 13,
@@ -471,7 +482,7 @@ describe("sync route contracts", () => {
               return { results: changes.map((change) => ({ memo_id: change.entity_id, content_bytes: MEGABYTE })) };
             }
             if (sql.includes("FROM memos m")) {
-              return { results: [{ id: "unused", title: "unused" }] };
+              return { results: [{ id: "unused", title: "unused", content_json: "{}" }] };
             }
             return { results: [] };
           },
@@ -524,7 +535,7 @@ describe("sync route contracts", () => {
                 ],
               };
             }
-            return { results: [{ id: "memo_huge", title: "Huge" }] };
+            return { results: [{ id: "memo_huge", title: "Huge", content_json: "{}" }] };
           },
           first: async () => null,
         }),
@@ -559,7 +570,10 @@ describe("sync route contracts", () => {
               if (/AS content_bytes/.test(sql)) return { results: pageRefs };
               if (sql.includes("mc.content_json,")) {
                 // Only the kept ids may be hydrated.
-                return { results: [{ id: "memo_1", title: "Kept" }, { id: "memo_2", title: "Kept too" }] };
+                return { results: [
+                  { id: "memo_1", title: "Kept", content_json: "{}" },
+                  { id: "memo_2", title: "Kept too", content_json: "{}" },
+                ] };
               }
               return { results: [] };
             },
@@ -602,7 +616,7 @@ describe("sync route contracts", () => {
               };
             }
             if (sql.includes("mc.content_json,")) {
-              return { results: [{ id: "memo_huge", title: "Huge" }] };
+              return { results: [{ id: "memo_huge", title: "Huge", content_json: "{}" }] };
             }
             return { results: [] };
           },
