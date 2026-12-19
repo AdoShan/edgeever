@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { Database } from "bun:sqlite";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { createCloudflareStorageAdapter } from "../apps/api/src/cloudflare-storage-adapter";
@@ -7,6 +8,27 @@ import { SELF_HOSTED_DATABASE_DIALECT } from "../apps/api/src/self-hosted-storag
 import { createS3CompatibleStorageAdapter } from "../apps/api/src/s3-compatible-storage-adapter";
 
 describe("storage adapter", () => {
+  test("returns SQLite batch query rows and preserves transactional writes", async () => {
+    const sqlite = new Database(":memory:");
+    try {
+      sqlite.exec("CREATE TABLE notes (id TEXT PRIMARY KEY)");
+      const db = createSelfHostedStorageAdapter(sqlite, ".edgeever-unused-resources").db;
+      const results = await db.batch([
+        db.prepare("INSERT INTO notes VALUES (?)").bind("one"),
+        db.prepare("SELECT id FROM notes"),
+      ]);
+      expect(results[0]).toMatchObject({ success: true, results: [], meta: { changes: 1 } });
+      expect(results[1]).toMatchObject({ success: true, results: [{ id: "one" }] });
+      await expect(db.batch([
+        db.prepare("INSERT INTO notes VALUES (?)").bind("two"),
+        db.prepare("INSERT INTO notes VALUES (?)").bind("one"),
+      ])).rejects.toThrow();
+      expect(await db.prepare("SELECT id FROM notes").all()).toMatchObject({ results: [{ id: "one" }] });
+    } finally {
+      sqlite.close();
+    }
+  });
+
   test("wraps Cloudflare bindings without changing their identity", () => {
     const db = { prepare: () => undefined, batch: () => undefined };
     const resources = { get: async () => null, put: async () => undefined, delete: async () => undefined };

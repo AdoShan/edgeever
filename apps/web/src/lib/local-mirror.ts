@@ -224,7 +224,7 @@ const performSyncLocalMirror = async (scope: string) => {
   }
 
   let currentCursor = cursor;
-  let response = await api.syncChanges({ cursor: currentCursor, limit: CHANGE_PAGE_SIZE, tableRecords: true });
+  let response = await api.syncChanges({ cursor: currentCursor, limit: CHANGE_PAGE_SIZE, tableRecords: true, fields: "meta" });
 
   if (hasSyncStateReset(
     { cursor: currentCursor, syncIdentity: storedIdentity },
@@ -246,7 +246,7 @@ const performSyncLocalMirror = async (scope: string) => {
     currentCursor = response.cursor;
     await setMeta(scope, SYNC_CURSOR_KEY, String(currentCursor));
     if (!response.hasMore) break;
-    response = await api.syncChanges({ cursor: currentCursor, limit: CHANGE_PAGE_SIZE, tableRecords: true });
+    response = await api.syncChanges({ cursor: currentCursor, limit: CHANGE_PAGE_SIZE, tableRecords: true, fields: "meta" });
   }
 
   if (response.syncIdentity) {

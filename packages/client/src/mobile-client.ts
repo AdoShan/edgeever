@@ -47,6 +47,7 @@ import type {
 } from "./index";
 import { ApiRequestError, createRequestTransport } from "./request-transport";
 import { createResourceTransfer, MAX_SINGLE_REQUEST_UPLOAD_BYTES } from "./resource-transfer";
+import { normalizeSyncChanges } from "./sync-response";
 
 export { ApiRequestError, MAX_SINGLE_REQUEST_UPLOAD_BYTES };
 export type {
@@ -282,7 +283,7 @@ export const createMobileEdgeEverClient = (options: EdgeEverClientOptions = {}) 
     },
 
     getMobileSyncChanges: (cursor: number, limit = 100) =>
-      request<MobileSyncChangesPage>(`/api/v1/sync/changes?cursor=${cursor}&limit=${limit}`),
+      request<MobileSyncChangesPage>(`/api/v1/sync/changes?cursor=${cursor}&limit=${limit}&fields=meta`).then(normalizeSyncChanges),
 
     listMemos: (params: {
       notebookId?: string | null;

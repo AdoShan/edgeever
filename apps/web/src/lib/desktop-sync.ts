@@ -614,7 +614,7 @@ const pullRemoteChanges = async () => {
   }
 
   let cursor = status.cursor;
-  let response: SyncChangesResponse = await api.syncChanges({ cursor, limit: 200, tableRecords: true });
+  let response: SyncChangesResponse = await api.syncChanges({ cursor, limit: 200, tableRecords: true, fields: "meta" });
   if (hasDesktopSyncStateReset({ cursor: status.cursor, syncIdentity: status.syncIdentity }, response)) {
     await bootstrapDesktopMirror(true);
     return;
@@ -626,7 +626,7 @@ const pullRemoteChanges = async () => {
     await request("sync.apply", { changes: orderDesktopSyncChanges(changes) });
     cursor = response.cursor;
     if (!response.hasMore) break;
-    response = await api.syncChanges({ cursor, limit: 200, tableRecords: true });
+    response = await api.syncChanges({ cursor, limit: 200, tableRecords: true, fields: "meta" });
     if (hasDesktopSyncStateReset({ cursor, syncIdentity: status.syncIdentity }, response)) {
       await bootstrapDesktopMirror(true);
       return;

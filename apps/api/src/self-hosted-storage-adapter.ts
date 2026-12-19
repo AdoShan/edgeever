@@ -16,6 +16,7 @@ import type {
 /** Small subset of Bun's SQLite API needed by the D1-compatible adapter. */
 export type SqliteDatabaseLike = {
   query: (sql: string) => {
+    readonly columnNames?: string[];
     all: (...bindings: unknown[]) => unknown[];
     get: (...bindings: unknown[]) => unknown;
     run: (...bindings: unknown[]) => unknown;
@@ -79,8 +80,13 @@ class SqliteDatabaseAdapter implements DatabaseAdapter {
         if (!(statement instanceof SqlitePreparedStatement)) {
           throw new TypeError("SQLite batches can only execute statements prepared by the same adapter");
         }
-        const result = this.sqlite.query(statement.sql).run(...statement.bindings);
-        results.push({ results: [], success: true, meta: sqliteResultMeta(result) });
+        const query = this.sqlite.query(statement.sql);
+        if (query.columnNames?.length) {
+          results.push({ results: query.all(...statement.bindings) as T[], success: true, meta: {} });
+        } else {
+          const result = query.run(...statement.bindings);
+          results.push({ results: [], success: true, meta: sqliteResultMeta(result) });
+        }
       }
     })();
     return results;

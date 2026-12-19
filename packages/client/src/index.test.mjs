@@ -803,7 +803,7 @@ const jsonEndpointCases = [
   ["syncBootstrap", [], "GET", "/api/v1/sync/bootstrap", undefined],
   ["syncChanges", [{ cursor: 7 }], "GET", "/api/v1/sync/changes?cursor=7", undefined],
   ["syncChanges", [{ cursor: 7, limit: 20 }], "GET", "/api/v1/sync/changes?cursor=7&limit=20", undefined],
-  ["getMobileSyncChanges", [5], "GET", "/api/v1/sync/changes?cursor=5&limit=100", undefined],
+  ["getMobileSyncChanges", [5], "GET", "/api/v1/sync/changes?cursor=5&limit=100&fields=meta", undefined],
   ["createNotebook", [{ name: "N", parentId: null }], "POST", "/api/v1/notebooks", { name: "N", parentId: null }],
   ["updateNotebook", ["nb_1", { name: "M" }], "PATCH", "/api/v1/notebooks/nb_1", { name: "M" }],
   ["deleteNotebook", ["nb_1"], "DELETE", "/api/v1/notebooks/nb_1", undefined],
@@ -885,7 +885,9 @@ const resolveMethod = (client, name) =>
 
 describe("EdgeEver client endpoint contract", () => {
   test.each(jsonEndpointCases)("%s sends the documented request", async (name, args, method, path, body) => {
-    const responseBody = { value: name };
+    const responseBody = name === "syncChanges" || name === "getMobileSyncChanges"
+      ? { changes: [], cursor: 0, hasMore: false }
+      : { value: name };
     const { client, calls } = createRecordingClient(() => jsonResponse(responseBody));
 
     const result = await resolveMethod(client, name)(...args);

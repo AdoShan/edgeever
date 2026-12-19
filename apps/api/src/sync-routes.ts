@@ -2,10 +2,13 @@ import { hydrateSharedMemoRows } from "./table-memo-storage";
 import type { MemoDetail } from "@edgeever/shared";
 import type { Hono } from "hono";
 import type { AppContext, AppEnv } from "./api-context";
+import { parseJsonArray } from "./entity-utils";
 import { apiError } from "./http-errors";
+import { mapMemoSummary, type MemoSummaryRow } from "./memo-list-service";
 import { inboxNotebookIdentitySql, mapNotebook, notebookPreferenceUser, notebookVisibility, type NotebookRow } from "./notebook-service";
 import { getWorkspaceId, requireScopes } from "./request-auth";
 import { resolveRequestNotebookAccess } from "./token-notebook-access";
+import { jsonResponse, toRawJson } from "./raw-json-response";
 
 type MobileSyncChangeRow = {
   id: number | null;
@@ -14,21 +17,12 @@ type MobileSyncChangeRow = {
   operation: "upsert" | "delete" | null;
   server_cursor: number;
   sync_identity: string;
+  content_bytes?: number | null;
 };
 
-export type SyncMemoDetailRow = {
-  id: string;
-  notebook_id: string;
-  title: string | null;
-  excerpt: string;
-  tags_json: string;
-  is_pinned: number;
-  is_archived: number;
-  is_deleted: number;
-  created_at: string;
-  updated_at: string;
-  deleted_at: string | null;
-  revision: number;
+export type SyncMemoDetailRow = MemoSummaryRow & {
+  row_table_id?: string | null;
+  row_record_id?: string | null;
   content_json: string;
   content_markdown: string;
   content_text: string;
@@ -40,6 +34,10 @@ export type SyncMemoDetailRow = {
   content_bytes?: number | null;
 };
 
+type SyncMemoMetaDetailRow = Omit<SyncMemoDetailRow, "content_text"> & {
+  content_text?: string;
+};
+
 type SyncMemoPageRef = {
   id: string;
   content_bytes: number | null;
@@ -47,8 +45,20 @@ type SyncMemoPageRef = {
 
 type SyncRouteDependencies = {
   clampNumber: (value: number, min: number, max: number) => number;
-  mapMemoDetail: (row: SyncMemoDetailRow) => MemoDetail;
 };
+
+export const mapSyncMemoDetail = (row: SyncMemoMetaDetailRow, fields: "json" | "meta" = "json"): MemoDetail => ({
+  ...mapMemoSummary(row),
+  ...(row.row_table_id && row.row_record_id ? { rowPage: { tableId: row.row_table_id, recordId: row.row_record_id } } : {}),
+  contentJson: toRawJson(row.content_json) as unknown as MemoDetail["contentJson"],
+  contentMarkdown: row.content_markdown,
+  ...(fields === "json" ? { contentText: row.content_text } : {}),
+  contentHash: row.content_hash,
+  ...(row.shared_table_revision != null ? { sharedTableRevision: row.shared_table_revision } : {}),
+  sourceMemoIds: parseJsonArray(row.source_memo_ids),
+  mergeSourceCount: row.merge_source_count,
+  mergedIntoMemoId: row.merged_into_memo_id,
+}) as MemoDetail;
 
 // Cloudflare D1 accepts at most 100 bound parameters per query. Each detail
 // query also binds the workspace id, so keep entity batches comfortably below
@@ -155,13 +165,11 @@ export const registerSyncRoutes = (
         )
       : null;
   };
-
   app.get("/api/v1/sync/bootstrap", async (context) => {
     const denied = requireScopes(context, "read:notebooks", "read:memos");
     if (denied) return denied;
     const restricted = await denyRestricted(context);
     if (restricted) return restricted;
-
     const workspaceId = getWorkspaceId(context);
     const limit = dependencies.clampNumber(Number(context.req.query("limit") ?? 100), 1, 200);
     const afterId = context.req.query("afterId")?.trim() ?? "";
@@ -230,9 +238,9 @@ export const registerSyncRoutes = (
       .map((row) => detailsById.get(row.id))
       .filter((row): row is SyncMemoDetailRow => row !== undefined);
     const page = await hydrateSharedMemoRows(context.env.storage.db, workspaceId, ordered);
-    return context.json({
+    return jsonResponse(context, {
       notebooks: notebookRows.results.map(mapNotebook),
-      memos: page.map(dependencies.mapMemoDetail),
+      memos: page.map((row) => mapSyncMemoDetail(row)),
       snapshotCursor: cursorRow?.cursor ?? 0,
       syncIdentity: cursorRow?.sync_identity,
       ...(includeMetadata ? { totalCount: totalRow?.count ?? page.length } : {}),
@@ -241,13 +249,11 @@ export const registerSyncRoutes = (
         : null,
     });
   });
-
   app.get("/api/v1/sync/changes", async (context) => {
     const denied = requireScopes(context, "read:notebooks", "read:memos");
     if (denied) return denied;
     const restricted = await denyRestricted(context);
     if (restricted) return restricted;
-
     const workspaceId = getWorkspaceId(context);
     const cursor = dependencies.clampNumber(
       Number(context.req.query("cursor") ?? 0),
@@ -255,6 +261,7 @@ export const registerSyncRoutes = (
       Number.MAX_SAFE_INTEGER,
     );
     const limit = dependencies.clampNumber(Number(context.req.query("limit") ?? 100), 1, 200);
+    const fields = context.req.query("fields") === "meta" ? "meta" : "json";
     const rows = await context.env.storage.db.prepare(
       `WITH workspace_state AS (
          SELECT w.created_at AS sync_identity,
@@ -266,13 +273,17 @@ export const registerSyncRoutes = (
          FROM workspaces w
          WHERE w.id = ?
        ), page_changes AS (
-         SELECT id, entity_type, entity_id, operation
-         FROM mobile_sync_changes
-         WHERE workspace_id = ? AND id > ?
-         ORDER BY id ASC
+         SELECT c.id, c.entity_type, c.entity_id, c.operation,
+                CASE WHEN c.entity_type = 'memo' AND c.operation = 'upsert'
+                  THEN COALESCE(length(mc.content_json), 0) + COALESCE(length(mc.content_markdown), 0) + COALESCE(length(mc.content_text), 0) ELSE 0 END AS content_bytes
+         FROM mobile_sync_changes c
+         LEFT JOIN memo_contents_for_read mc ON mc.memo_id = c.entity_id
+         WHERE c.workspace_id = ? AND c.id > ?
+         ORDER BY c.id ASC
          LIMIT ?
        )
        SELECT c.id, c.entity_type, c.entity_id, c.operation,
+              c.content_bytes,
               s.server_cursor, s.sync_identity
        FROM workspace_state s
        LEFT JOIN page_changes c ON 1 = 1
@@ -291,22 +302,11 @@ export const registerSyncRoutes = (
       latestPageChanges.set(`${change.entity_type}:${change.entity_id}`, change);
     }
     const compactedPage = Array.from(latestPageChanges.values()).sort((left, right) => left.id - right.id);
-    const upsertMemoIds = Array.from(new Set(compactedPage
-      .filter((change) => change.entity_type === "memo" && change.operation === "upsert")
-      .map((change) => change.entity_id)));
-    const contentBytesById = new Map<string, number>();
-    for (const batch of splitSyncDetailIds(upsertMemoIds)) {
-      const placeholders = batch.map(() => "?").join(", ");
-      const sizes = await context.env.storage.db.prepare(
-        `SELECT mc.memo_id AS memo_id,
-                ${syncMemoContentBytesSql} AS content_bytes
-         FROM memo_contents_for_read mc
-         WHERE mc.memo_id IN (${placeholders})`,
-      ).bind(...batch).all<{ memo_id: string; content_bytes: number | null }>();
-      for (const row of sizes.results) {
-        contentBytesById.set(row.memo_id, Number(row.content_bytes) || 0);
-      }
-    }
+    const contentBytesById = new Map(
+      rawPage
+        .filter((change) => change.entity_type === "memo" && change.operation === "upsert")
+        .map((change) => [change.entity_id, Number(change.content_bytes) || 0]),
+    );
     // Trim the page before loading bodies so a page that exceeds the Worker's
     // memory headroom never pays for the bodies it cannot ship. Notebooks
     // carry no body and are always kept.
@@ -321,20 +321,20 @@ export const registerSyncRoutes = (
       .filter((change) => change.entity_type === "notebook" && change.operation === "upsert")
       .map((change) => change.entity_id)));
     const visibility = notebookVisibility(notebookPreferenceUser(context.get("auth")));
-    const [memoRowBatches, notebookRowBatches] = await Promise.all([
-      Promise.all(splitSyncDetailIds(memoIds).map((batch) => {
+    const useTableRecords = context.req.query("tableRecords") === "1";
+    const memoStatements = splitSyncDetailIds(memoIds).map((batch) => {
         const placeholders = batch.map(() => "?").join(", ");
         return context.env.storage.db.prepare(
           `SELECT m.id, ${syncMemoNotebookIdSql} AS notebook_id, m.title, m.excerpt, m.tags_json, m.is_pinned,
                   m.is_archived, m.is_deleted, m.created_at, m.updated_at, m.deleted_at, mc.revision,
-                  mc.content_json, mc.content_markdown, mc.content_text, mc.content_hash, mc.shared_table_revision,
+                  mc.content_json, mc.content_markdown, ${fields === "json" ? "mc.content_text," : ""} mc.content_hash, mc.shared_table_revision,
                   m.source_memo_ids, m.merge_source_count, m.merged_into_memo_id, m.row_table_id, m.row_record_id
            FROM memos m
            INNER JOIN memo_contents_for_read mc ON mc.memo_id = m.id
            WHERE m.workspace_id = ? AND m.id IN (${placeholders})`,
-        ).bind(workspaceId, ...batch).all<SyncMemoDetailRow>();
-      })),
-      Promise.all(splitSyncDetailIds(notebookIds).map((batch) => {
+        ).bind(workspaceId, ...batch);
+      });
+    const notebookStatements = splitSyncDetailIds(notebookIds).map((batch) => {
         const placeholders = batch.map(() => "?").join(", ");
         return context.env.storage.db.prepare(
           `SELECT n.id, ${visibility.select} ${syncNotebookParentIdSql} AS parent_id, n.name, n.slug, n.icon, n.color, n.text_color, n.color_target, n.is_bold, n.icon_inverted, n.row_inverted, n.sort_order,
@@ -343,13 +343,15 @@ export const registerSyncRoutes = (
            LEFT JOIN memos m ON m.notebook_id = n.id AND m.workspace_id = n.workspace_id AND m.is_deleted = 0
            WHERE n.workspace_id = ? AND n.is_deleted = 0 AND n.id IN (${placeholders})
          GROUP BY n.id, n.parent_id, n.name, n.slug, n.icon, n.color, n.text_color, n.color_target, n.is_bold, n.icon_inverted, n.row_inverted, n.sort_order, n.created_at, n.updated_at`,
-        ).bind(...visibility.binds, workspaceId, ...batch).all<NotebookRow>();
-      })),
-    ]);
+        ).bind(...visibility.binds, workspaceId, ...batch);
+      });
+    const detailStatements = [...memoStatements, ...notebookStatements];
+    const detailResults = await context.env.storage.db.batch(detailStatements);
+    const memoRowBatches = detailResults.slice(0, memoStatements.length) as Array<{ results: SyncMemoMetaDetailRow[] }>;
+    const notebookRowBatches = detailResults.slice(memoStatements.length) as Array<{ results: NotebookRow[] }>;
     const memoRows = memoRowBatches.flatMap((batch) => batch.results);
-    const useTableRecords = context.req.query("tableRecords") === "1";
     const projected = useTableRecords ? memoRows : await hydrateSharedMemoRows(context.env.storage.db, workspaceId, memoRows);
-    const memosById = new Map(projected.map((row) => [row.id, dependencies.mapMemoDetail(row)]));
+    const memosById = new Map(projected.map((row) => [row.id, mapSyncMemoDetail(row, fields)]));
     const notebooksById = new Map(notebookRowBatches
       .flatMap((batch) => batch.results)
       .map((row) => [row.id, mapNotebook(row)]));
@@ -378,13 +380,13 @@ export const registerSyncRoutes = (
         memo: null,
       };
     });
-
-    return context.json({
+    const payload = {
       changes,
       cursor: page.at(-1)?.id ?? cursor,
       hasMore: rawChanges.length > limit || page.length < compactedPage.length,
       serverCursor: cursorRow?.server_cursor ?? 0,
       syncIdentity: cursorRow?.sync_identity,
-    });
+    };
+    return jsonResponse(context, payload);
   });
 };

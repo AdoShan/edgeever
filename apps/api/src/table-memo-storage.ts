@@ -18,7 +18,7 @@ export type SharedMemoReference = {
   shared_table_revision?: number | null;
   content_markdown: string;
   content_json: string;
-  content_text: string;
+  content_text?: string;
 };
 
 export const readActiveTableStorage = (

@@ -30,7 +30,6 @@ const createApp = (auth = agentAuth) => {
   });
   registerSyncRoutes(app, {
     clampNumber: (value, min, max) => Math.min(Math.max(value, min), max),
-    mapMemoDetail: (row) => ({ id: row.id, title: row.title }),
   });
   return app;
 };
@@ -89,17 +88,38 @@ const createSyncIntegrationFixture = () => {
   });
   registerSyncRoutes(app, {
     clampNumber: (value, min, max) => Math.min(Math.max(value, min), max),
-    mapMemoDetail: (row) => ({
-      id: row.id,
-      notebookId: row.notebook_id,
-      title: row.title,
-      isDeleted: row.is_deleted === 1,
-    }),
   });
   return { app, sqlite, storage };
 };
 
 describe("sync route contracts", () => {
+  test("meta changes omit only text while preserving stored Markdown and content JSON", async () => {
+    const fixture = createSyncIntegrationFixture();
+    const storedMarkdown = "| a | b |\n| --- | --- |";
+    fixture.sqlite.query("UPDATE memo_contents SET content_markdown = ?").run(storedMarkdown);
+    const statements = [];
+    const prepare = fixture.storage.db.prepare.bind(fixture.storage.db);
+    fixture.storage.db.prepare = (sql) => { statements.push(sql); return prepare(sql); };
+    try {
+      const response = await fixture.app.request(
+        "/api/v1/sync/changes?cursor=0&limit=200&tableRecords=1&fields=meta",
+        {},
+        { storage: fixture.storage },
+      );
+      expect(response.status).toBe(200);
+      const payload = await response.json();
+      const memo = payload.changes.find((change) => change.entityType === "memo").memo;
+      expect(memo.contentJson).toEqual({ type: "doc" });
+      expect(memo.contentMarkdown).toBe(storedMarkdown);
+      expect(memo).not.toHaveProperty("contentText");
+      const detailsQuery = statements.find((sql) => sql.includes("FROM memos m"));
+      expect(detailsQuery).toContain("mc.content_markdown");
+      expect(detailsQuery).not.toContain("mc.content_text");
+    } finally {
+      fixture.sqlite.close();
+    }
+  });
+
   test("opted-in continuation pages skip global counts and notebook aggregation, retaining the cursor and identity", async () => {
     const fixture = createSyncIntegrationFixture();
     try {
@@ -137,7 +157,7 @@ describe("sync route contracts", () => {
       const payload = await response.json();
       expect(payload.notebooks.map((notebook) => notebook.id)).toEqual(["nb_inbox", "nb_child"]);
       expect(payload.notebooks.find((notebook) => notebook.id === "nb_child")?.parentId).toBeNull();
-      expect(payload.memos).toEqual([{
+      expect(payload.memos).toMatchObject([{
         id: "memo_trashed",
         notebookId: "nb_inbox",
         title: "Trashed",
@@ -196,12 +216,6 @@ describe("sync route contracts", () => {
     });
     registerSyncRoutes(app, {
       clampNumber: (value, min, max) => Math.min(Math.max(value, min), max),
-      mapMemoDetail: (row) => ({
-        id: row.id,
-        notebookId: row.notebook_id,
-        title: row.title,
-        isDeleted: row.is_deleted === 1,
-      }),
     });
     try {
       const response = await app.request("/api/v1/sync/bootstrap?limit=200", {}, { storage });
@@ -249,6 +263,7 @@ describe("sync route contracts", () => {
       { id: "memo_2", title: "Second" },
     ];
     const database = {
+      batch: (statements) => Promise.all(statements.map((statement) => statement.all())),
       prepare: (sql) => ({
         bind: () => ({
           all: async () => {
@@ -273,7 +288,7 @@ describe("sync route contracts", () => {
     );
 
     expect(response.status).toBe(200);
-    expect(await response.json()).toEqual({
+    expect(await response.json()).toMatchObject({
       notebooks: [],
       memos: [{ id: "memo_1", title: "First" }],
       snapshotCursor: 42,
@@ -286,6 +301,7 @@ describe("sync route contracts", () => {
   test("loads changes and workspace cursor state in one indexed query", async () => {
     const sqlStatements = [];
     const database = {
+      batch: (statements) => Promise.all(statements.map((statement) => statement.all())),
       prepare: (sql) => {
         sqlStatements.push(sql);
         return {
@@ -313,11 +329,12 @@ describe("sync route contracts", () => {
     expect(sqlStatements).toHaveLength(1);
     const cursorSql = sqlStatements[0];
     expect(cursorSql).toContain("WHERE c.workspace_id = w.id");
-    expect(cursorSql).toContain("WHERE workspace_id = ? AND id > ?");
+    expect(cursorSql).toContain("WHERE c.workspace_id = ? AND c.id > ?");
   });
 
   test("folds repeated entities within a page while preserving the raw page cursor", async () => {
     const database = {
+      batch: (statements) => Promise.all(statements.map((statement) => statement.all())),
       prepare: (sql) => ({
         bind: () => ({
           all: async () => {
@@ -344,7 +361,7 @@ describe("sync route contracts", () => {
     );
 
     expect(response.status).toBe(200);
-    expect(await response.json()).toEqual({
+    expect(await response.json()).toMatchObject({
       changes: [
         {
           cursor: 12,
@@ -372,6 +389,7 @@ describe("sync route contracts", () => {
 
   test("does not fold changes across a raw page boundary", async () => {
     const database = {
+      batch: (statements) => Promise.all(statements.map((statement) => statement.all())),
       prepare: (sql) => ({
         bind: () => ({
           all: async () => {
@@ -415,6 +433,7 @@ describe("sync route contracts", () => {
     }));
     const detailQueryBindingCounts = [];
     const database = {
+      batch: (statements) => Promise.all(statements.map((statement) => statement.all())),
       prepare: (sql) => ({
         bind: (...bindings) => {
           if (bindings.length > 100) {
@@ -461,8 +480,10 @@ describe("sync route contracts", () => {
       operation: "upsert",
       server_cursor: 400,
       sync_identity: "workspace-created-at",
+      content_bytes: MEGABYTE,
     }));
     const database = {
+      batch: (statements) => Promise.all(statements.map((statement) => statement.all())),
       prepare: (sql) => ({
         bind: () => ({
           all: async () => {
@@ -502,6 +523,7 @@ describe("sync route contracts", () => {
       entity_id: "memo_huge",
       operation: "upsert",
       server_cursor: 9,
+      content_bytes: 12 * 1024 * 1024,
       sync_identity: "workspace-created-at",
     }, {
       id: 8,
@@ -509,9 +531,11 @@ describe("sync route contracts", () => {
       entity_id: "memo_next",
       operation: "upsert",
       server_cursor: 9,
+      content_bytes: 1024,
       sync_identity: "workspace-created-at",
     }];
     const database = {
+      batch: (statements) => Promise.all(statements.map((statement) => statement.all())),
       prepare: (sql) => ({
         bind: () => ({
           all: async () => {
@@ -551,6 +575,7 @@ describe("sync route contracts", () => {
     }));
     const prepared = [];
     const database = {
+      batch: (statements) => Promise.all(statements.map((statement) => statement.all())),
       prepare: (sql) => {
         prepared.push(sql);
         return {
@@ -590,6 +615,7 @@ describe("sync route contracts", () => {
 
   test("bootstrap keeps one oversized memo so nextAfterId still advances", async () => {
     const database = {
+      batch: (statements) => Promise.all(statements.map((statement) => statement.all())),
       prepare: (sql) => ({
         bind: () => ({
           all: async () => {

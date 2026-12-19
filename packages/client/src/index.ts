@@ -62,6 +62,7 @@ import { createPluginAndTaskEndpoints } from "./plugins-tasks-endpoints";
 import { ApiRequestError, createRequestTransport } from "./request-transport";
 import { createResourceTransfer, type ResourceResponse } from "./resource-transfer";
 import { createSharingEndpoints } from "./sharing-endpoints";
+import { normalizeSyncChanges } from "./sync-response";
 
 export type {
   AiProviderCreatePayload,
@@ -321,11 +322,12 @@ export const createEdgeEverClient = (options: EdgeEverClientOptions = {}) => {
       return request<SyncBootstrapResponse>(`/api/v1/sync/bootstrap${suffix}`);
     },
 
-    syncChanges: (params: { cursor: number; limit?: number; tableRecords?: boolean }) => {
+    syncChanges: (params: { cursor: number; limit?: number; tableRecords?: boolean; fields?: "json" | "meta" }) => {
       const search = new URLSearchParams({ cursor: String(params.cursor) });
       if (params.limit) search.set("limit", String(params.limit));
+      if (params.fields) search.set("fields", params.fields);
       if (params.tableRecords) search.set("tableRecords", "1");
-      return request<SyncChangesResponse>(`/api/v1/sync/changes?${search.toString()}`);
+      return request<SyncChangesResponse>(`/api/v1/sync/changes?${search.toString()}`).then(normalizeSyncChanges);
     },
 
     getMobileSyncBootstrapPage: (afterId: string | null = null, limit = 100) => {
@@ -338,7 +340,7 @@ export const createEdgeEverClient = (options: EdgeEverClientOptions = {}) => {
     },
 
     getMobileSyncChanges: (cursor: number, limit = 100) =>
-      request<MobileSyncChangesPage>(`/api/v1/sync/changes?cursor=${cursor}&limit=${limit}`),
+      request<MobileSyncChangesPage>(`/api/v1/sync/changes?cursor=${cursor}&limit=${limit}&fields=meta`).then(normalizeSyncChanges),
 
     createNotebook: (payload: { name: string; parentId?: string | null }) =>
       request<NotebookResponse>("/api/v1/notebooks", {
