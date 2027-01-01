@@ -611,6 +611,16 @@ export const useDiagramGraphLifecycle = ({
     graph.on("node:dblclick", ({ node, e }) => {
       if (!previewThumbnail(node, e.target)) beginNodeEdit(node);
     });
+    graph.on("node:moved", () => {
+      if (document.kind !== "flowchart" || readOnly || viewOnlyRef.current) return;
+      const historyEnabled = graph.isHistoryEnabled();
+      if (historyEnabled) graph.disableHistory();
+      try {
+        applyOrthogonalEdgePorts(graph, document.kind);
+      } finally {
+        if (historyEnabled) graph.enableHistory();
+      }
+    });
     graph.on("node:mouseup", () => {
       if (document.kind === "architecture") {
         refreshArchitecturePorts();

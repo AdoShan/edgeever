@@ -1,6 +1,10 @@
 import { flowchartNodePresentation } from "./diagram-node-presentation";
 export { compactFlowchartNodeSize, flowchartNodePresentation } from "./diagram-node-presentation";
-import { DIAGRAM_READABLE_MIN_SCALE, FLOWCHART_LAYOUT_SPACING } from "./diagram-flowchart-style";
+import {
+  DIAGRAM_READABLE_MIN_SCALE,
+  FLOWCHART_LAYOUT_SPACING,
+  flowchartEdgeLabelMetrics,
+} from "./diagram-flowchart-style";
 export {
   DIAGRAM_READABLE_MIN_SCALE,
   FLOWCHART_EDGE_ROUTER,
@@ -134,7 +138,18 @@ const computeDagreLayout = (
     : document.nodes;
   const positions = layoutDagreGraph(
     layoutNodes,
-    document.edges,
+    document.edges.map((edge) => ({
+      source: edge.source,
+      target: edge.target,
+      ...(document.kind === "flowchart" && edge.label
+        ? {
+          reservedLabel: (() => {
+            const metrics = flowchartEdgeLabelMetrics(edge.label);
+            return { width: metrics.width + 14, height: metrics.height + 6 };
+          })(),
+        }
+        : {}),
+    })),
     options.direction === "top-to-bottom" ? "top-to-bottom" : "left-to-right",
     spacing,
   );
@@ -240,9 +255,118 @@ const alignFlowchartSpine = (
   return positions;
 };
 
+const alignFlowchartSiblings = (
+  document: DiagramDocument,
+  positions: DiagramLayoutPositions,
+  direction: "left-to-right" | "top-to-bottom",
+) => {
+  const horizontal = direction === "left-to-right";
+  const incoming = new Map<string, string[]>();
+  const outgoing = new Map<string, string[]>();
+  for (const node of document.nodes) {
+    incoming.set(node.id, []);
+    outgoing.set(node.id, []);
+  }
+  for (const edge of document.edges) {
+    if (!positions[edge.source] || !positions[edge.target]) continue;
+    outgoing.get(edge.source)?.push(edge.target);
+    incoming.get(edge.target)?.push(edge.source);
+  }
+  const nodeById = new Map(document.nodes.map((item) => [item.id, item]));
+  const center = (id: string) => {
+    const point = positions[id];
+    const box = nodeById.get(id)!;
+    return { x: point.x + box.width / 2, y: point.y + box.height / 2 };
+  };
+  const forward = (sourceId: string, targetId: string) => {
+    const source = center(sourceId);
+    const target = center(targetId);
+    return (horizontal ? target.x : target.y) > (horizontal ? source.x : source.y) + 8;
+  };
+  const overlaps = (
+    left: DiagramLayoutNodeGeometry,
+    right: DiagramLayoutNodeGeometry,
+  ) => left.x < right.x + right.width && left.x + left.width > right.x
+    && left.y < right.y + right.height && left.y + left.height > right.y;
+
+  const parents = [...document.nodes].sort((left, right) => {
+    const leftPosition = positions[left.id];
+    const rightPosition = positions[right.id];
+    return (horizontal ? leftPosition.x - rightPosition.x : leftPosition.y - rightPosition.y)
+      || (horizontal ? leftPosition.y - rightPosition.y : leftPosition.x - rightPosition.x)
+      || left.id.localeCompare(right.id);
+  });
+  for (const parent of parents) {
+    const children = [...new Set(outgoing.get(parent.id) ?? [])]
+      .filter((targetId) => targetId !== parent.id && forward(parent.id, targetId))
+      .sort((leftId, rightId) => {
+        const left = center(leftId);
+        const right = center(rightId);
+        return (horizontal ? left.x - right.x : left.y - right.y)
+          || (horizontal ? left.y - right.y : left.x - right.x)
+          || leftId.localeCompare(rightId);
+      });
+    if (children.length < 2) continue;
+
+    const nearestRank = horizontal ? center(children[0]).x : center(children[0]).y;
+    const siblings = children.filter((id) => (
+      Math.abs((horizontal ? center(id).x : center(id).y) - nearestRank) <= 40
+    ));
+    if (siblings.length < 2) continue;
+    const siblingIds = new Set(siblings);
+    if (siblings.some((id) => (
+      (incoming.get(id) ?? []).some((sourceId) => (
+        sourceId !== parent.id && forward(sourceId, id) && !siblingIds.has(sourceId)
+      ))
+    ))) continue;
+
+    const parentCenter = center(parent.id);
+    const rankCenter = siblings.reduce(
+      (total, id) => total + (horizontal ? center(id).x : center(id).y),
+      0,
+    ) / siblings.length;
+    const ordered = [...siblings].sort((leftId, rightId) => (
+      (horizontal ? center(leftId).y : center(leftId).x)
+      - (horizontal ? center(rightId).y : center(rightId).x)
+      || leftId.localeCompare(rightId)
+    ));
+    const crossSize = (id: string) => {
+      const box = nodeById.get(id)!;
+      return horizontal ? box.height : box.width;
+    };
+    const totalSpan = ordered.reduce((total, id) => total + crossSize(id), 0)
+      + FLOWCHART_LAYOUT_SPACING.node * (ordered.length - 1);
+    let cursor = (horizontal ? parentCenter.y : parentCenter.x) - totalSpan / 2;
+    const proposed: DiagramLayoutPositions = {};
+    for (const id of ordered) {
+      const box = nodeById.get(id)!;
+      proposed[id] = horizontal
+        ? { x: Math.round(rankCenter - box.width / 2), y: Math.round(cursor) }
+        : { x: Math.round(cursor), y: Math.round(rankCenter - box.height / 2) };
+      cursor += crossSize(id) + FLOWCHART_LAYOUT_SPACING.node;
+    }
+    const outside = document.nodes.filter((node) => node.id !== parent.id && !siblingIds.has(node.id));
+    const clear = siblings.every((id) => {
+      const box = nodeById.get(id)!;
+      const candidate = { ...proposed[id], width: box.width, height: box.height };
+      return outside.every((other) => (
+        !overlaps(candidate, {
+          ...positions[other.id],
+          width: other.width,
+          height: other.height,
+        })
+      ));
+    });
+    if (!clear) continue;
+    for (const id of siblings) positions[id] = proposed[id];
+  }
+  return positions;
+};
+
 const computeFlowchartLayout = (document: DiagramDocument, options: DiagramLayoutOptions) => {
   const direction = options.direction ?? "top-to-bottom";
   const positions = computeDagreLayout(document, { ...options, direction }, false, FLOWCHART_LAYOUT_SPACING);
+  alignFlowchartSiblings(document, positions, direction);
   alignFlowchartSpine(document, positions, direction);
   return placeDetachedFlowchartNodes(document, positions);
 };

@@ -1,46 +1,58 @@
 import { DIAGRAM_CANVAS_DARK, DIAGRAM_CANVAS_LIGHT } from "./diagram-canvas";
 import type { DiagramNodeShape, DiagramTheme } from "./diagram";
+import { visualTextUnits } from "./diagram-node-presentation";
 
 export const FLOWCHART_LABEL_FONT =
   'Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
 export const FLOWCHART_EDGE_LABEL_FONT_SIZE = 10;
 export const FLOWCHART_EDGE_LABEL_LINE_HEIGHT = 14;
+const FLOWCHART_EDGE_LABEL_MIN_WIDTH = 28;
+const FLOWCHART_EDGE_LABEL_MAX_WIDTH = 120;
+const FLOWCHART_EDGE_LABEL_MAX_HEIGHT = FLOWCHART_EDGE_LABEL_LINE_HEIGHT * 3;
+const FLOWCHART_EDGE_LABEL_CHAR_WIDTH = 6.2;
 
-export const FLOWCHART_EDGE_ROUTER = {
-  name: "manhattan" as const,
-  args: { padding: 8, step: 8, excludeEnds: true },
+export type FlowchartEdgeLabelMetrics = {
+  width: number;
+  height: number;
+  ellipsis: "…";
 };
 
-export type FlowchartPortName = "top" | "right" | "bottom" | "left";
-
-export type FlowchartBox = { x: number; y: number; width: number; height: number };
-
-export const flowchartEdgePorts = (
-  source: FlowchartBox,
-  target: FlowchartBox,
-): { source: FlowchartPortName; target: FlowchartPortName } => {
-  const sourceCenter = { x: source.x + source.width / 2, y: source.y + source.height / 2 };
-  const targetCenter = { x: target.x + target.width / 2, y: target.y + target.height / 2 };
-  const dx = targetCenter.x - sourceCenter.x;
-  const dy = targetCenter.y - sourceCenter.y;
-  if (dy < -source.height) return { source: "left", target: "left" };
-  if (dx < -source.width) return { source: "top", target: "top" };
-  if (Math.abs(dy) >= Math.abs(dx)) {
-    return dy >= 0
-      ? { source: "bottom", target: "top" }
-      : { source: "top", target: "bottom" };
-  }
-  return dx >= 0
-    ? { source: "right", target: "left" }
-    : { source: "left", target: "right" };
+/** Keep labels readable without letting a long relationship widen the whole graph. */
+export const flowchartEdgeLabelMetrics = (text: string): FlowchartEdgeLabelMetrics => {
+  const paragraphs = text.split("\n");
+  const preferred = Math.max(...paragraphs.map((paragraph) => visualTextUnits(paragraph))) * FLOWCHART_EDGE_LABEL_CHAR_WIDTH;
+  const width = Math.min(
+    FLOWCHART_EDGE_LABEL_MAX_WIDTH,
+    Math.max(FLOWCHART_EDGE_LABEL_MIN_WIDTH, Math.ceil(preferred)),
+  );
+  const capacity = Math.max(1, width / FLOWCHART_EDGE_LABEL_CHAR_WIDTH);
+  const lineCount = paragraphs.reduce(
+    (total, paragraph) => total + Math.max(1, Math.ceil(visualTextUnits(paragraph) / capacity)),
+    0,
+  );
+  return {
+    width,
+    height: Math.min(FLOWCHART_EDGE_LABEL_MAX_HEIGHT, Math.max(FLOWCHART_EDGE_LABEL_LINE_HEIGHT, lineCount * FLOWCHART_EDGE_LABEL_LINE_HEIGHT)),
+    ellipsis: "…",
+  };
 };
 
-export const flowchartEdgeIsStraight = (source: FlowchartBox, target: FlowchartBox) => {
-  const dx = (target.x + target.width / 2) - (source.x + source.width / 2);
-  const dy = (target.y + target.height / 2) - (source.y + source.height / 2);
-  if (dy < -source.height || dx < -source.width) return false;
-  return (Math.abs(dx) <= 1 && Math.abs(dy) > 8) || (Math.abs(dy) <= 1 && Math.abs(dx) > 8);
-};
+export {
+  FLOWCHART_EDGE_ROUTER,
+  flowchartEdgeIsStraight,
+  flowchartEdgePorts,
+  flowchartEdgeRoute,
+  flowchartEdgeTerminals,
+  flowchartTerminalAnchor,
+  type FlowchartBox,
+  type FlowchartContextEdge,
+  type FlowchartContextNode,
+  type FlowchartDirection,
+  type FlowchartEdgeRouteContext,
+  type FlowchartEdgeTerminals,
+  type FlowchartPortName,
+  type FlowchartTerminal,
+} from "./diagram-flowchart-geometry";
 
 export const FLOWCHART_LAYOUT_SPACING = { rank: 76, node: 44 };
 

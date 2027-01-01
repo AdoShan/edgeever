@@ -329,8 +329,10 @@ test('native flowchart projection shares label sizing and obstacle routing witho
   expect(projection.nodes[1].height).toBeGreaterThan(document.nodes[1].height);
   expect(projection.nodes[1].attrs.label.text.replaceAll('\n', '')).toBe(document.nodes[1].label.replaceAll('\n', ''));
   expect(projection.edges[0].router.name).toBe('normal');
-  expect(projection.edges[0].source.port).toBe('bottom');
-  expect(projection.edges[0].target.port).toBe('top');
+    expect(projection.edges[0].source.anchor.name).toBe('bottom');
+    expect(projection.edges[0].source.anchor.args.dx).toBe(0);
+    expect(projection.edges[0].target.anchor.name).toBe('top');
+    expect(projection.edges[0].target.anchor.args.dx).toBe(0);
   expect(projection.edges[0].labels[0].attrs.label.fontSize).toBe(10);
   expect(projection.edges[0].labels[0].attrs.label.lineHeight).toBe(14);
   expect(projection.edges[0].attrs.line.fill).toBe('none');

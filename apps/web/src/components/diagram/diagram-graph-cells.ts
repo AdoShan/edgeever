@@ -22,8 +22,11 @@ import {
   architectureIconOffset,
   architectureNodeVisual,
   architectureTerminalAnchor,
-  flowchartEdgeIsStraight,
   flowchartEdgePorts,
+  flowchartEdgeLabelMetrics,
+  flowchartEdgeRoute,
+  flowchartEdgeTerminals,
+  flowchartTerminalAnchor,
   flowchartNodeVisual,
   isArchitectureNodeShape,
   mindMapEdgeLineAttrs,
@@ -384,6 +387,7 @@ export const diagramEdgeLabel = (
     };
   }
   if (kind === "flowchart") {
+    const labelMetrics = flowchartEdgeLabelMetrics(text);
     return {
       position: { distance: 0.5, offset: 0 },
       attrs: {
@@ -394,7 +398,11 @@ export const diagramEdgeLabel = (
           fontWeight: 500,
           fontFamily: FLOWCHART_LABEL_FONT,
           lineHeight: FLOWCHART_EDGE_LABEL_LINE_HEIGHT,
-          textWrap: { width: 140, height: 512 },
+          textWrap: {
+            width: labelMetrics.width,
+            height: labelMetrics.height,
+            ellipsis: labelMetrics.ellipsis,
+          },
         },
         body: {
           ref: "label",
@@ -478,13 +486,27 @@ export const applyOrthogonalEdgePorts = (graph: Graph, kind: DiagramDocument["ki
   const boundaryIds = kind === "architecture"
     ? graph.getNodes().filter((node) => node.getData<NodeData>()?.shape === "boundary").map((node) => node.id)
     : [];
+  const graphNodes = graph.getNodes().map((node) => ({
+    id: node.id,
+    shape: node.getData<NodeData>()?.shape,
+    ...node.getPosition(),
+    ...node.getSize(),
+  }));
+  const edgeEndpoints = graph.getEdges().map((edge) => ({
+    id: edge.id,
+    source: edge.getSourceCellId(),
+    target: edge.getTargetCellId(),
+  }));
   const architectureTerminals = kind === "architecture"
     ? architectureEdgeTerminals(
       graph.getNodes().filter((node) => !boundaryIds.includes(node.id)).map((node) => ({
         id: node.id, ...node.getPosition(), ...node.getSize(),
       })),
-      graph.getEdges().map((edge) => ({ id: edge.id, source: edge.getSourceCellId(), target: edge.getTargetCellId() })),
+      edgeEndpoints,
     )
+    : null;
+  const flowchartTerminals = kind === "flowchart"
+    ? flowchartEdgeTerminals(graphNodes, edgeEndpoints)
     : null;
   for (const edge of graph.getEdges()) {
     const source = edge.getSourceNode();
@@ -496,15 +518,26 @@ export const applyOrthogonalEdgePorts = (graph: Graph, kind: DiagramDocument["ki
       ? architectureEdgePorts(sourceBox, targetBox)
       : flowchartEdgePorts(sourceBox, targetBox);
     const terminal = architectureTerminals?.get(edge.id);
+    const flowchartTerminal = flowchartTerminals?.get(edge.id);
     edge.setSource(terminal
       ? { cell: source.id, anchor: architectureTerminalAnchor(terminal.source) }
+      : flowchartTerminal
+        ? { cell: source.id, anchor: flowchartTerminalAnchor(flowchartTerminal.source) }
       : { cell: source.id, port: ports.source });
     edge.setTarget(terminal
       ? { cell: target.id, anchor: architectureTerminalAnchor(terminal.target) }
+      : flowchartTerminal
+        ? { cell: target.id, anchor: flowchartTerminalAnchor(flowchartTerminal.target) }
       : { cell: target.id, port: ports.target });
     edge.setRouter(kind === "architecture"
       ? architectureEdgeRouter(source.id, target.id, boundaryIds, ports)
-      : flowchartEdgeIsStraight(sourceBox, targetBox) ? { name: "normal" } : FLOWCHART_EDGE_ROUTER);
+      : flowchartTerminal && kind === "flowchart"
+        ? flowchartEdgeRoute(
+          graphNodes.find((node) => node.id === source.id)!,
+          graphNodes.find((node) => node.id === target.id)!,
+          { ...flowchartTerminal, nodes: graphNodes },
+        )
+        : FLOWCHART_EDGE_ROUTER);
   }
 };
 

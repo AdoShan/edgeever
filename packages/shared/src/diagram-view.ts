@@ -16,8 +16,11 @@ import {
   FLOWCHART_EDGE_LABEL_LINE_HEIGHT,
   FLOWCHART_EDGE_ROUTER,
   FLOWCHART_LABEL_FONT,
-  flowchartEdgeIsStraight,
+  flowchartEdgeLabelMetrics,
   flowchartEdgePorts,
+  flowchartEdgeRoute,
+  flowchartEdgeTerminals,
+  flowchartTerminalAnchor,
   flowchartNodeVisual,
   resolveFlowchartSurface,
 } from "./diagram-flowchart-style";
@@ -175,6 +178,22 @@ export const diagramDocumentToX6Cells = (
   const architectureTerminals = document.kind === "architecture"
     ? architectureEdgeTerminals(document.nodes.filter((node) => node.shape !== "boundary"), document.edges)
     : null;
+  const flowchartNodes = document.kind === "flowchart"
+    ? document.nodes.map((node) => {
+      const projected = projectedById.get(node.id);
+      return {
+        id: node.id,
+        shape: node.shape,
+        x: projected?.x ?? node.x,
+        y: projected?.y ?? node.y,
+        width: projected?.width ?? node.width,
+        height: projected?.height ?? node.height,
+      };
+    })
+    : null;
+  const flowchartTerminals = flowchartNodes
+    ? flowchartEdgeTerminals(flowchartNodes, document.edges)
+    : null;
   const edges = document.edges.map((edge) => {
     const edgeKind = edge.kind ?? (document.kind === "architecture" ? "dependency" : undefined);
     const sourceNode = projectedById.get(edge.source);
@@ -200,6 +219,9 @@ export const diagramDocumentToX6Cells = (
     const architectureEdge = document.kind === "architecture"
       ? architectureEdgeVisual(edgeKind, appearance, edge.bidirectional)
       : null;
+    const flowchartLabel = document.kind === "flowchart" && edge.label
+      ? flowchartEdgeLabelMetrics(edge.label)
+      : null;
     const stroke = architectureEdge?.stroke
       ?? mindEdge?.stroke
       ?? flowchartSurface?.edge
@@ -211,15 +233,28 @@ export const diagramDocumentToX6Cells = (
           ? flowchartEdgePorts(sourceNode, targetNode)
           : null
       : null;
-    const orthogonalStraight = document.kind === "flowchart"
-      && Boolean(orthogonalPorts && sourceNode && targetNode && flowchartEdgeIsStraight(sourceNode, targetNode));
     const architectureTerminal = architectureTerminals?.get(edge.id);
+    const flowchartTerminal = flowchartTerminals?.get(edge.id);
+    const flowchartEdge = document.kind === "flowchart"
+      && flowchartTerminal
+      && sourceNode
+      && targetNode
+      && flowchartEdgeRoute(
+        flowchartNodes!.find((node) => node.id === edge.source)!,
+        flowchartNodes!.find((node) => node.id === edge.target)!,
+        {
+          ...flowchartTerminal,
+          nodes: flowchartNodes!,
+        },
+      );
     return {
       id: edge.id,
       source: document.kind === "mind-map"
         ? { cell: edge.source, ...(sourceTerminal ?? { anchor: { name: sides.source } }) }
         : architectureTerminal
           ? { cell: edge.source, anchor: architectureTerminalAnchor(architectureTerminal.source) }
+        : flowchartTerminal
+          ? { cell: edge.source, anchor: flowchartTerminalAnchor(flowchartTerminal.source) }
         : orthogonalPorts
           ? { cell: edge.source, port: orthogonalPorts.source }
           : { cell: edge.source },
@@ -227,13 +262,15 @@ export const diagramDocumentToX6Cells = (
         ? { cell: edge.target, ...(targetTerminal ?? { anchor: { name: sides.target } }) }
         : architectureTerminal
           ? { cell: edge.target, anchor: architectureTerminalAnchor(architectureTerminal.target) }
+        : flowchartTerminal
+          ? { cell: edge.target, anchor: flowchartTerminalAnchor(flowchartTerminal.target) }
         : orthogonalPorts
           ? { cell: edge.target, port: orthogonalPorts.target }
           : { cell: edge.target },
       router: document.kind === "architecture"
         ? architectureEdgeRouter(edge.source, edge.target, architectureBoundaryIds, orthogonalPorts ?? undefined)
         : document.kind === "flowchart"
-          ? (orthogonalStraight ? { name: "normal" } : FLOWCHART_EDGE_ROUTER)
+          ? flowchartEdge || FLOWCHART_EDGE_ROUTER
           : undefined,
       connector: document.kind === "mind-map"
         ? {
@@ -276,7 +313,9 @@ export const diagramDocumentToX6Cells = (
               ? FLOWCHART_EDGE_LABEL_LINE_HEIGHT
               : MIND_MAP_EDGE_LABEL_LINE_HEIGHT,
           fontFamily: document.kind === "architecture" ? ARCHITECTURE_LABEL_FONT : FLOWCHART_LABEL_FONT,
-          textWrap: { width: 140, height: 512 },
+          textWrap: flowchartLabel
+            ? { width: flowchartLabel.width, height: flowchartLabel.height, ellipsis: flowchartLabel.ellipsis }
+            : { width: 140, height: 512 },
         },
         body: {
           ref: "label", refWidth: 1, refHeight: 1,

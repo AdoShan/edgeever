@@ -201,7 +201,7 @@ export const architectureNodeSizeForLabel = (shape: DiagramNodeShape, label: str
 
 export const layoutDagreGraph = (
   nodes: Array<{ id: string; width: number; height: number }>,
-  edges: Array<{ source: string; target: string }>,
+  edges: Array<{ source: string; target: string; reservedLabel?: { width: number; height: number } }>,
   direction: "left-to-right" | "top-to-bottom",
   spacing: { rank: number; node: number } = { rank: 96, node: 40 },
   margin = { x: 32, y: 32 },
@@ -220,7 +220,9 @@ export const layoutDagreGraph = (
   for (const node of nodes) layoutGraph.setNode(node.id, { width: node.width, height: node.height });
   for (const edge of edges) {
     if (edge.source === edge.target) continue;
-    if (layoutNodeIds.has(edge.source) && layoutNodeIds.has(edge.target)) layoutGraph.setEdge(edge.source, edge.target);
+    if (layoutNodeIds.has(edge.source) && layoutNodeIds.has(edge.target)) {
+      layoutGraph.setEdge(edge.source, edge.target, edge.reservedLabel ?? {});
+    }
   }
   runDagreLayout(layoutGraph);
   return Object.fromEntries(nodes.flatMap((node) => {

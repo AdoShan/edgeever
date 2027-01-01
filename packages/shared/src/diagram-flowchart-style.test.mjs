@@ -8,6 +8,7 @@ import {
   FLOWCHART_SELECTABLE_THEMES,
   FLOWCHART_SURFACES,
   FLOWCHART_THEME_GROUPS,
+  flowchartEdgeLabelMetrics,
   flowchartEdgeIsStraight,
   flowchartEdgePorts,
   flowchartFitsReadableViewport,
@@ -125,6 +126,38 @@ describe("flowchart node presentation", () => {
     const long = flowchartNodePresentation("process", "Transformer 前向计算\n因果注意力＋前馈网络");
     expect(short.width).toBe(long.width);
     expect(short.width).toBe(176);
+  });
+
+  test("wraps mixed English and Chinese by words, with real vertical padding", () => {
+    const presentation = flowchartNodePresentation("process", "Transformer forward attention 中文说明");
+    expect(presentation.text).toContain("Transformer forward");
+    expect(presentation.text.replaceAll("\n", "")).toBe("Transformer forward attention 中文说明");
+    expect(presentation.height).toBeGreaterThanOrEqual(2 * 18 + 24);
+  });
+
+  test("gives diamonds responsive but bounded width and reserves padded text space", () => {
+    const presentation = flowchartNodePresentation(
+      "decision",
+      "验证用户输入是否正确以及服务是否可用？",
+    );
+    const lines = presentation.text.split("\n");
+    expect(presentation.width).toBeGreaterThanOrEqual(176);
+    expect(presentation.width).toBeLessThanOrEqual(208);
+    expect(presentation.height).toBeGreaterThanOrEqual(
+      Math.ceil((lines.length * 18 + 14) / (1 - 0.58)),
+    );
+    expect(presentation.text.replaceAll("\n", "")).toBe("验证用户输入是否正确以及服务是否可用？");
+  });
+});
+
+describe("flowchart edge label space", () => {
+  test("grows for short labels but stays within a bounded, wrapped box", () => {
+    const short = flowchartEdgeLabelMetrics("正常");
+    const long = flowchartEdgeLabelMetrics("异常分支".repeat(40));
+    expect(short.width).toBeLessThan(long.width);
+    expect(long.width).toBeLessThanOrEqual(120);
+    expect(long.height).toBeLessThanOrEqual(FLOWCHART_EDGE_LABEL_LINE_HEIGHT * 3);
+    expect(long.ellipsis).toBe("…");
   });
 });
 

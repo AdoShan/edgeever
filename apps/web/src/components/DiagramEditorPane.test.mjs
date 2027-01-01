@@ -233,7 +233,8 @@ describe("diagram editor canvas surface", () => {
     expect(source).toContain("fontSize: MIND_MAP_EDGE_LABEL_FONT_SIZE");
     expect(source).toContain("lineHeight: MIND_MAP_EDGE_LABEL_LINE_HEIGHT");
     expect(source).toContain("applyOrthogonalEdgePorts(graph, document.kind)");
-    expect(source).toContain("flowchartEdgeIsStraight");
+    expect(source).toContain("flowchartEdgeTerminals");
+    expect(source).toContain("flowchartEdgeRoute");
     expect(source).toContain('showTheme={document.kind !== "architecture"}');
     expect(source).toContain('themeCatalog={document.kind === "flowchart" ? "flowchart" : "mind-map"}');
     expect(source).toContain('document?.kind === "flowchart"');
@@ -267,6 +268,27 @@ describe("diagram editor canvas surface", () => {
     expect(source).toContain("getDiagramLayoutViewport(document.kind)");
     expect(source).toContain("fitDiagramContent(graph, document, containerRef.current);");
     expect(source).toContain("fitDiagramContent(graph, document, containerRef.current, 40, layout.viewport)");
+  });
+
+  test("re-infers shared flowchart terminals and routes during node drags", () => {
+    const graphCellsSource = readFileSync(
+      new URL("./diagram/diagram-graph-cells.ts", import.meta.url),
+      "utf8",
+    );
+    const applied = graphCellsSource.slice(
+      graphCellsSource.indexOf("export const applyOrthogonalEdgePorts"),
+      graphCellsSource.indexOf("export const graphToDocument"),
+    );
+    const graphLifecycleSource = readFileSync(
+      new URL("./diagram/useDiagramGraphLifecycle.ts", import.meta.url),
+      "utf8",
+    );
+
+    expect(applied).toContain("flowchartEdgeTerminals(graphNodes, edgeEndpoints)");
+    expect(applied).toContain("flowchartEdgeRoute(");
+    expect(applied).toContain("flowchartTerminalAnchor(flowchartTerminal.source)");
+    expect(applied).toContain("flowchartTerminalAnchor(flowchartTerminal.target)");
+    expect(graphLifecycleSource).toMatch(/node:moved[\s\S]*?applyOrthogonalEdgePorts\(graph, document\.kind\)/);
   });
 
   test("labels auto layout directly instead of relying on an ambiguous icon", () => {
